@@ -1,5 +1,7 @@
 # CircleCI Server: Postgres 12 → 14 upgrade script
 
+> **Legacy script.** PostgreSQL 14 is end-of-life. Use the [PG 18 upgrade script](../upgrade-postgres-to-18/README.md) instead. It upgrades PostgreSQL 12 or 14 straight to 18 in one step. PG 18 requires CircleCI Server 4.10 or later. If you are on Server 4.9, upgrade Server first.
+
 NOTE: This script is intended only for server versions 4.9 and after. 
 
 `upgrade-postgres-to-14.sh` automates the on-disk PostgreSQL major-version upgrade inside your CircleCI Server installation. It renders and applies a one-shot Kubernetes Job that runs `pg_upgrade --link` against your existing Postgres PVC, then prints the helm values block to update and the `helm upgrade` command to run.
