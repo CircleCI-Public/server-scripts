@@ -133,7 +133,7 @@ Rough guidance, from emulated tests on small hardware: `text` mode takes roughly
    ```
    PG 18 carries most optimizer statistics across `pg_upgrade`, so the first `vacuumdb` only fills in what is missing and the second refreshes everything. Run them once the application layer is back up.
 
-   We also recommend an explicit index integrity check with `amcheck`. In **each** database (`circle`, `conductor_production`, and so on), run:
+   We also recommend an explicit index integrity check with `amcheck`. In **each** database (`conductor_production`, `insights`, and so on), run:
    ```sql
    CREATE EXTENSION IF NOT EXISTS amcheck;
 
@@ -143,6 +143,7 @@ Rough guidance, from emulated tests on small hardware: `text` mode takes roughly
    JOIN pg_am am ON am.oid = c.relam
    JOIN pg_namespace n ON n.oid = c.relnamespace
    WHERE am.amname = 'btree'
+     AND c.relkind = 'i'  -- skip partitioned (parent) indexes
      AND i.indisvalid
      AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast');
    ```
