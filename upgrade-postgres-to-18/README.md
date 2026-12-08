@@ -4,8 +4,6 @@ NOTE: This script is intended only for CircleCI Server 4.9 and later. The script
 
 `upgrade-postgres-to-18.sh` automates the on-disk PostgreSQL major-version upgrade inside your CircleCI Server installation. It upgrades a **PostgreSQL 12 or PostgreSQL 14** cluster **straight to PostgreSQL 18** in a single `pg_upgrade` step — customers on PG 12 should not go via PG 14. The script renders and applies a one-shot Kubernetes Job that runs `pg_upgrade --link` against your existing Postgres PVC, reindexes collation-dependent indexes, updates extensions, then prints the helm values block to update and the `helm upgrade` command to run.
 
-> `--pg18-tag` currently has no default pinned in the script. Until a default is pinned you must pass it explicitly: `-t <tag>`. The examples below omit it for readability.
-
 The full upgrade procedure — including platform-specific guidance on snapshots, rollback, and recovery — is documented separately at **docs.circleci.com** (CircleCI Server upgrade guide, "Upgrade PostgreSQL to 18"). This README focuses on operating the script and the end-to-end flow at a high level.
 
 ## What the script does
@@ -17,7 +15,7 @@ The full upgrade procedure — including platform-specific guidance on snapshots
 - If the postgres StatefulSet is running, captures version/encoding/locale from the live cluster and **scales postgres to 0** automatically, then waits for the underlying volume to detach.
 - If postgres is already at 0, scales it back to 1 briefly to read the version and locale from the live cluster, then returns it to 0. This bounce happens even if you passed all three `--initdb-*` flags, because the source version is always needed. If postgres won't come back up the script hard-fails with a remediation message.
 - Renders the upgrade Job manifest, applies it, and streams the Job's logs.
-- Verifies completion by waiting for the Job's `Complete` condition.
+- Waits for the Job to succeed or fail. If the upgrade image can't be pulled, it stops within about 2 minutes, before any data is touched.
 - On success, prints the helm values block to paste into your CircleCI Server values file, the `helm upgrade` command, and the remaining manual steps.
 
 ### What happens inside the Job
@@ -146,6 +144,12 @@ Rough guidance, from emulated tests on small hardware: `text` mode takes roughly
    ```
    kubectl -n <ns> get cronjob -l layer=application
    ```
+   If your install has the `partman-maintenance` CronJob, run it once now rather than waiting for its hourly schedule, and check that it completes:
+   ```
+   kubectl -n <ns> create job --from=cronjob/partman-maintenance partman-maintenance-post-upgrade
+   kubectl -n <ns> wait --for=condition=Complete job/partman-maintenance-post-upgrade --timeout=1h
+   ```
+   Server releases without this CronJob do not maintain pg_partman partitions after the postgres pod is recreated, before or after this upgrade. Upgrade to a Server patch release that includes it.
 
 9. **Clean up.** After at least 24 hours of healthy operation on PG 18 (the upgrade Job auto-deletes 24h after completion via `ttlSecondsAfterFinished`, so no manual Job deletion is needed):
    - Remove the old data directory kept by the script, and any `data-12.preupgrade` left over from an earlier 12 → 14 upgrade:
@@ -162,6 +166,9 @@ Rough guidance, from emulated tests on small hardware: `text` mode takes roughly
 ```bash
 # Standard install: everything auto-discovered, ACR by default.
 ./upgrade-postgres-to-18.sh -n circleci-server
+
+# Upgrade to a different server-postgres PG 18 tag than the default
+./upgrade-postgres-to-18.sh -n circleci-server -t 18.6.5000-newsha
 
 # Pull server-postgres from Docker Hub instead of ACR
 ./upgrade-postgres-to-18.sh -n circleci-server --dockerhub
@@ -190,7 +197,7 @@ Rough guidance, from emulated tests on small hardware: `text` mode takes roughly
 | Flag | Default | Purpose |
 |---|---|---|
 | `-n, --namespace NS` | *(required)* | Namespace where your postgres StatefulSet runs. |
-| `-t, --pg18-tag TAG` | *(none yet — required)* | server-postgres PG 18 image tag to upgrade to. See the note at the top of this README. |
+| `-t, --pg18-tag TAG` | `18.6.6754-69d0e1b` | server-postgres PG 18 image tag to upgrade to. |
 | `--reindex-mode MODE` | `text` | Index rebuild after `pg_upgrade`: `text` rebuilds only indexes that depend on a non-C collation; `full` rebuilds every index (slower, most thorough). |
 | `--job-timeout DURATION` | `120m` | How long to wait for the Job to complete. Format: number plus `s`, `m` or `h`. Raise this for large databases. |
 | `--pvc-name NAME` | auto-discovered | Source PVC. Defaults to whatever has `app.kubernetes.io/name=postgresql` in your namespace. |

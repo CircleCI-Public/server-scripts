@@ -14,8 +14,7 @@ NAMESPACE=""
 PVC_NAME=""
 SECRET_NAME=""
 SECRET_KEY="postgres-password"
-# TODO(ONP-4186): set to the published server-postgres 18 tag before release.
-PG18_TAG=""
+PG18_TAG="18.6.6754-69d0e1b"
 
 ACR_PATH="cciserver.azurecr.io/server-postgres"
 DOCKERHUB_PATH="circleci/server-postgres"
@@ -90,7 +89,7 @@ REQUIRED:
 
 OPTIONAL:
   -t, --pg18-tag TAG            PG 18 server-postgres image tag
-                                (default: ${PG18_TAG:-none yet, required})
+                                (default: $PG18_TAG)
       --reindex-mode MODE       Index rebuild after pg_upgrade: text | full
                                 text: only indexes that depend on a non-C
                                       collation (default)
@@ -124,6 +123,7 @@ EXECUTION:
 
 EXAMPLES:
   $SCRIPT_NAME -n circleci-server
+  $SCRIPT_NAME -n circleci-server -t 18.6.5000-newsha
   $SCRIPT_NAME -n circleci-server --dockerhub
   $SCRIPT_NAME -n circleci-server --reindex-mode full
   $SCRIPT_NAME -n circleci-server --dry-run
@@ -155,7 +155,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -z "$NAMESPACE" ]] && { usage; die "--namespace is required"; }
-[[ -z "$PG18_TAG"  ]] && die "--pg18-tag is required (no default PG 18 tag is set yet)"
+[[ -z "$PG18_TAG"  ]] && die "--pg18-tag must not be empty"
 
 # Validate user-supplied values before they reach kubectl invocations or the
 # rendered YAML. The --initdb-* values are validated after discovery so the
@@ -199,10 +199,8 @@ FULL_POSTGRES_IMAGE="$POSTGRES_IMAGE_REPO:$PG18_TAG"
 # Otherwise it's a Docker Hub username and the whole string is the repository
 # under docker.io.
 FIRST_SEGMENT="${POSTGRES_IMAGE_REPO%%/*}"
-if [[ "$FIRST_SEGMENT" == "$POSTGRES_IMAGE_REPO" ]]; then
-  POSTGRES_IMAGE_REGISTRY="docker.io"
-  POSTGRES_IMAGE_REPOSITORY="$POSTGRES_IMAGE_REPO"
-elif [[ "$FIRST_SEGMENT" == *.* || "$FIRST_SEGMENT" == *:* || "$FIRST_SEGMENT" == "localhost" ]]; then
+if [[ "$POSTGRES_IMAGE_REPO" == */* ]] \
+   && [[ "$FIRST_SEGMENT" == *.* || "$FIRST_SEGMENT" == *:* || "$FIRST_SEGMENT" == "localhost" ]]; then
   POSTGRES_IMAGE_REGISTRY="$FIRST_SEGMENT"
   POSTGRES_IMAGE_REPOSITORY="${POSTGRES_IMAGE_REPO#*/}"
 else
@@ -369,6 +367,8 @@ fi
 CRONJOBS_TO_SUSPEND=$(kubectl -n "$NAMESPACE" get cronjob -l layer=application \
   -o jsonpath='{range .items[?(@.spec.suspend!=true)]}{.metadata.name} {end}' \
   2>/dev/null | sed 's/ $//' || true)
+HAS_PARTMAN_CRONJOB=false
+kubectl -n "$NAMESPACE" get cronjob partman-maintenance >/dev/null 2>&1 && HAS_PARTMAN_CRONJOB=true
 if [[ -n "$CRONJOBS_TO_SUSPEND" ]]; then
   log "  application CronJobs to suspend during the upgrade: $CRONJOBS_TO_SUSPEND"
 else
@@ -382,20 +382,28 @@ SS_REPLICAS=$(kubectl -n "$NAMESPACE" get sts postgresql \
   -o jsonpath='{.spec.replicas}' 2>/dev/null || echo "")
 POSTGRES_NEEDS_SCALE=false
 POSTGRES_BOUNCED=false
+# Until the planned scale-down below, any exit (error, declined prompt, Ctrl-C)
+# returns a bounced postgres to 0 so the script leaves it as it found it.
+# shellcheck disable=SC2329  # invoked via trap
+restore_bounced_postgres() {
+  warn "Scaling postgres back to 0 (it was scaled up only to read the version and locale)"
+  kubectl -n "$NAMESPACE" scale sts postgresql --replicas=0 >/dev/null || true
+}
 if [[ "$SS_REPLICAS" == "0" ]]; then
   log "  postgres StatefulSet replicas: 0 (already quiesced)"
   log "  temporarily scaling postgres back to 1 to read the version and locale"
   if $DRY_RUN; then
     warn "  dry-run: would scale postgres up, query version/locale, then scale it back down"
   else
+    POSTGRES_NEEDS_SCALE=true
+    POSTGRES_BOUNCED=true
+    trap restore_bounced_postgres EXIT
     kubectl -n "$NAMESPACE" scale sts postgresql --replicas=1 >/dev/null
     log "  waiting for postgresql-0 to be Ready..."
-    kubectl -n "$NAMESPACE" wait --for=condition=Ready pod/postgresql-0 --timeout=5m >/dev/null \
+    kubectl -n "$NAMESPACE" rollout status sts/postgresql --timeout=5m >/dev/null \
       || die "postgres did not become Ready within 5m after scale-up. Troubleshoot postgres, or scale it up yourself and wait until Ready, then re-run."
     discover_cluster \
       || die "postgres came up but the version/locale query failed (auth or psql issue). Check --secret-name / --secret-key."
-    POSTGRES_NEEDS_SCALE=true
-    POSTGRES_BOUNCED=true
   fi
 else
   log "  postgres StatefulSet replicas: $SS_REPLICAS — script will capture version/locale, then scale it to 0"
@@ -448,6 +456,9 @@ fi
 # ============================================================================
 # Suspend CronJobs, scale postgres to 0
 # ============================================================================
+# The planned scale-down below takes over from restore_bounced_postgres.
+trap - EXIT
+
 if [[ -n "$CRONJOBS_TO_SUSPEND" ]] && ! $DRY_RUN; then
   log ""
   log "Suspending application CronJobs..."
@@ -514,7 +525,6 @@ spec:
       securityContext:
         runAsUser: 0
         runAsGroup: 0
-        fsGroup: 0
 HEADER
 
   if [[ -n "$IMAGE_PULL_SECRET" ]]; then
@@ -528,7 +538,7 @@ PULL_SECRET
       containers:
         - name: pg-upgrade
           image: $UPGRADE_JOB_IMAGE
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           env:
             - name: REINDEX_MODE
               value: "$REINDEX_MODE"
@@ -664,6 +674,7 @@ CONTAINERS
                     JOIN pg_namespace n ON n.oid = c.relnamespace
                     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
                       AND n.nspname NOT LIKE 'pg_toast%'
+                      AND c.relkind = 'i'  -- partitioned parents would rebuild every child again
                       AND i.indisvalid
                       AND EXISTS (
                         SELECT 1
@@ -746,14 +757,55 @@ if $DRY_RUN; then
   exit 0
 fi
 
+RESUME_CMDS=""
+for cj in $CRONJOBS_TO_SUSPEND; do
+  RESUME_CMDS+="  kubectl -n $NAMESPACE patch cronjob $cj -p '{\"spec\":{\"suspend\":false}}'"$'\n'
+done
+
+# Exits before the Job's container ran: the data on the PVC is untouched.
+die_before_job_started() {
+  err "$1"
+  err "The upgrade did not start, so the data on the PVC is untouched. After fixing the cause:"
+  err "  kubectl -n $NAMESPACE delete job $JOB_NAME"
+  err "then re-run this script."
+  if [[ -n "$RESUME_CMDS" ]]; then
+    err "To bring Server back instead, run helm upgrade and resume the CronJobs this script suspended:"
+    printf '%s' "$RESUME_CMDS" >&2
+  fi
+  exit 1
+}
+
 log ""
 log "Applying Job..."
 printf '%s\n' "$YAML" | kubectl -n "$NAMESPACE" apply -f -
 
-log "Waiting for pod to be created and ready..."
-kubectl -n "$NAMESPACE" wait --for=condition=Ready pod \
-  -l "job-name=$JOB_NAME" --timeout=10m 2>&1 || true
-sleep 3
+# Wait for the pod to start (or finish). Stop early if the image can't be
+# pulled: postgres is already down, so a stuck pull should fail fast.
+log "Waiting for the upgrade pod to start..."
+POD_DEADLINE=$((SECONDS + 600))
+PULL_ERROR_SINCE=""
+while :; do
+  POD_STATE=$(kubectl -n "$NAMESPACE" get pod -l "job-name=$JOB_NAME" \
+    -o jsonpath='{.items[0].status.phase}/{.items[0].status.containerStatuses[0].state.waiting.reason}' \
+    2>/dev/null || true)
+  IFS='/' read -r POD_PHASE POD_WAIT_REASON <<<"$POD_STATE"
+  case "$POD_PHASE" in
+    Running|Succeeded|Failed) break ;;
+  esac
+  case "$POD_WAIT_REASON" in
+    ErrImagePull|ImagePullBackOff|InvalidImageName)
+      PULL_ERROR_SINCE="${PULL_ERROR_SINCE:-$SECONDS}"
+      if (( SECONDS - PULL_ERROR_SINCE >= 120 )); then
+        die_before_job_started "Cannot pull the upgrade image '$UPGRADE_JOB_IMAGE' ($POD_WAIT_REASON). Check the image name, registry access and --image-pull-secret."
+      fi
+      ;;
+    *) PULL_ERROR_SINCE="" ;;
+  esac
+  if (( SECONDS >= POD_DEADLINE )); then
+    die_before_job_started "The upgrade pod did not start within 10m (phase: ${POD_PHASE:-<none>}, reason: ${POD_WAIT_REASON:-<none>}). Check: kubectl -n $NAMESPACE describe pod -l job-name=$JOB_NAME"
+  fi
+  sleep 5
+done
 
 log "Streaming Job logs (the Job continues running even if you Ctrl-C the stream)..."
 echo "" >&2
@@ -764,19 +816,22 @@ echo "" >&2
 # Verify success
 # ============================================================================
 log ""
-log "Waiting for the Job controller to record completion..."
-if kubectl -n "$NAMESPACE" wait --for=condition=Complete \
-     "job/$JOB_NAME" --timeout="$JOB_TIMEOUT" 2>/dev/null; then
-  SUCCEEDED=1
-else
-  SUCCEEDED=0
-fi
-FAILED=$(kubectl -n "$NAMESPACE" get job "$JOB_NAME" \
-  -o jsonpath='{.status.failed}' 2>/dev/null || echo "")
-
-RESUME_CMDS=""
-for cj in $CRONJOBS_TO_SUSPEND; do
-  RESUME_CMDS+="  kubectl -n $NAMESPACE patch cronjob $cj -p '{\"spec\":{\"suspend\":false}}'"$'\n'
+log "Waiting for the Job controller to record the result (timeout $JOB_TIMEOUT)..."
+case "$JOB_TIMEOUT" in
+  *s) JOB_TIMEOUT_SECONDS=${JOB_TIMEOUT%s} ;;
+  *m) JOB_TIMEOUT_SECONDS=$(( ${JOB_TIMEOUT%m} * 60 )) ;;
+  *h) JOB_TIMEOUT_SECONDS=$(( ${JOB_TIMEOUT%h} * 3600 )) ;;
+esac
+JOB_DEADLINE=$((SECONDS + JOB_TIMEOUT_SECONDS))
+SUCCEEDED=0
+FAILED=""
+while (( SECONDS < JOB_DEADLINE )); do
+  JOB_STATUS=$(kubectl -n "$NAMESPACE" get job "$JOB_NAME" \
+    -o jsonpath='{.status.succeeded}/{.status.failed}' 2>/dev/null || true)
+  IFS='/' read -r JOB_SUCCEEDED JOB_FAILED <<<"$JOB_STATUS"
+  if (( ${JOB_SUCCEEDED:-0} >= 1 )); then SUCCEEDED=1; break; fi
+  if (( ${JOB_FAILED:-0} >= 1 )); then FAILED="$JOB_FAILED"; break; fi
+  sleep 10
 done
 
 if [[ "$SUCCEEDED" == "1" ]]; then
@@ -832,9 +887,19 @@ EOF
 $RESUME_CMDS
 EOF
   fi
+  if $HAS_PARTMAN_CRONJOB; then
+    cat >&2 <<EOF
+
+6. RUN pg_partman maintenance once now instead of waiting for the hourly
+   schedule, and check that it completes:
+
+  kubectl -n $NAMESPACE create job --from=cronjob/partman-maintenance partman-maintenance-post-upgrade
+  kubectl -n $NAMESPACE wait --for=condition=Complete job/partman-maintenance-post-upgrade --timeout=1h
+EOF
+  fi
   cat >&2 <<EOF
 
-6. AFTER ≥24h of healthy operation, remove the old data directory to free
+7. AFTER ≥24h of healthy operation, remove the old data directory to free
    disk space, and delete your snapshot when you no longer need it:
 
   kubectl -n $NAMESPACE exec -it postgresql-0 -- \\
@@ -847,7 +912,12 @@ EOF
 EOF
   exit 0
 else
-  err "Upgrade Job did not complete successfully (succeeded='$SUCCEEDED' failed='$FAILED')."
+  if [[ -z "$FAILED" ]]; then
+    err "Timed out after $JOB_TIMEOUT waiting for the Job. It may still be running; do not touch the PVC until it finishes:"
+    err "  kubectl -n $NAMESPACE logs -f job/$JOB_NAME"
+  else
+    err "Upgrade Job failed."
+  fi
   err "See logs above for diagnostics. Do not blindly retry — the Job refuses to"
   err "re-run while data-<old>, data-18 or upgrade-logs-18 exist on the PVC."
   err "See README.md → 'Re-running after a failed Job' for the cleanup procedure."
