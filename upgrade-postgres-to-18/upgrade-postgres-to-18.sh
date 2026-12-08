@@ -879,27 +879,31 @@ NEXT STEPS
     kubectl -n $NAMESPACE rollout status "\$d" --timeout=10m
   done
 EOF
+  # Steps 5 and 6 are conditional; number the rest so there are no gaps.
+  STEP=5
   if [[ -n "$RESUME_CMDS" ]]; then
     cat >&2 <<EOF
 
-5. RESUME the CronJobs this script suspended:
+$STEP. RESUME the CronJobs this script suspended:
 
 $RESUME_CMDS
 EOF
+    STEP=$((STEP + 1))
   fi
   if $HAS_PARTMAN_CRONJOB; then
     cat >&2 <<EOF
 
-6. RUN pg_partman maintenance once now instead of waiting for the hourly
+$STEP. RUN pg_partman maintenance once now instead of waiting for the hourly
    schedule, and check that it completes:
 
   kubectl -n $NAMESPACE create job --from=cronjob/partman-maintenance partman-maintenance-post-upgrade
   kubectl -n $NAMESPACE wait --for=condition=Complete job/partman-maintenance-post-upgrade --timeout=1h
 EOF
+    STEP=$((STEP + 1))
   fi
   cat >&2 <<EOF
 
-7. AFTER ≥24h of healthy operation, remove the old data directory to free
+$STEP. AFTER ≥24h of healthy operation, remove the old data directory to free
    disk space, and delete your snapshot when you no longer need it:
 
   kubectl -n $NAMESPACE exec -it postgresql-0 -- \\
