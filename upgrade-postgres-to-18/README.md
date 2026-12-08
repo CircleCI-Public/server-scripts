@@ -10,7 +10,7 @@ The full upgrade procedure — including platform-specific guidance on snapshots
 
 - Discovers your PVC name, postgres password secret, the source major version (12 or 14), and the source-cluster encoding/locale. Every value except the source version is overridable.
 - Refuses to run on Server versions older than 4.9, on a source cluster that is not PG 12 or 14, on a cluster that is already on PG 18, and in a namespace that enforces Pod Security `restricted` (see [Prerequisites](#prerequisites)).
-- Verifies that your application-layer deployments and StatefulSets (`layer=application`) are scaled to 0 before doing anything.
+- Verifies that your application-layer deployments (`layer=application`) are scaled to 0 before doing anything.
 - **Suspends application-layer CronJobs** (`layer=application`, for example the insights-service crons and `partman-maintenance` where it exists) that aren't already suspended, and prints the commands to resume them. `helm upgrade` does not reliably clear `suspend`, so resuming is a manual step.
 - If the postgres StatefulSet is running, captures version/encoding/locale from the live cluster and **scales postgres to 0** automatically, then waits for the underlying volume to detach.
 - If postgres is already at 0, scales it back to 1 briefly to read the version and locale from the live cluster, then returns it to 0. This bounce happens even if you passed all three `--initdb-*` flags, because the source version is always needed. If postgres won't come back up the script hard-fails with a remediation message.
@@ -37,7 +37,7 @@ Rough guidance, from emulated tests on small hardware: `text` mode takes roughly
 ## What the script does NOT do
 
 - **It does not take backups.** Snapshotting the PVC or pre-provisioning a PVC clone is your responsibility and platform-specific (CSI VolumeSnapshot, your cloud provider's snapshot CLI, Velero, etc.). The script assumes you have a known-good restore path before you invoke it.
-- **It does not scale your application layer.** You scale `layer=application` deployments and StatefulSets to 0 before invoking the script. The script verifies this and refuses to proceed otherwise. (It does scale the postgres StatefulSet itself, and suspends application CronJobs — see above.)
+- **It does not scale your application layer.** You scale `layer=application` deployments to 0 before invoking the script. The script verifies this and refuses to proceed otherwise. (It does scale the postgres StatefulSet itself, and suspends application CronJobs — see above.)
 - **It does not run `helm upgrade`.** That step is yours — the script tells you exactly what to run. The `helm upgrade` afterward restores replicas to their correct counts for both postgres and your application layer.
 - **It does not rebuild statistics or clean up.** Running `vacuumdb`, resuming CronJobs, and deleting the old data directory are manual steps printed at the end.
 
@@ -71,12 +71,11 @@ Rough guidance, from emulated tests on small hardware: `text` mode takes roughly
 
 2. **Take a backup.** Snapshot the PVC, or pre-provision a clone PVC, or both. The remaining steps assume you can restore from one of these if anything goes wrong.
 
-3. **Quiesce the application layer.** Scale your application deployments and StatefulSets to 0. Leave the postgres StatefulSet alone; the script handles it:
+3. **Quiesce the application layer.** Scale your application deployments to 0. Leave the postgres StatefulSet alone; the script handles it:
    ```
    kubectl -n <ns> scale deploy -l layer=application --replicas=0
-   kubectl -n <ns> scale sts -l layer=application --replicas=0
    ```
-   The script refuses to proceed if any `layer=application` deployment or StatefulSet still has replicas > 0.
+   The script refuses to proceed if any `layer=application` deployment still has replicas > 0.
 
 4. **Run the upgrade.** With the application layer quiesced:
    ```
@@ -223,7 +222,7 @@ Rough guidance, from emulated tests on small hardware: `text` mode takes roughly
 - A snapshot or PVC clone of the postgres PVC.
 - Network reachability from your cluster to the registry hosting the PG 18 `server-postgres` image (ACR by default), with pull credentials available (see `--image-pull-secret`).
 - Network reachability from your cluster to the registry hosting the upgrade Job image — by default `cciserver.azurecr.io/server-postgres-upgrade:18` from ACR, or `circleci/server-postgres-upgrade:18` from Docker Hub with `--dockerhub`. If your cluster can't reach either, mirror that image to your own registry and pass it via `--upgrade-job-image`.
-- Your application-layer workloads (`layer=application`, Deployments and StatefulSets) scaled to 0 before invocation — the script verifies this and refuses to proceed otherwise. The postgres StatefulSet does *not* need to be scaled in advance; the script handles that.
+- Your application-layer deployments (`layer=application`) scaled to 0 before invocation — the script verifies this and refuses to proceed otherwise. The postgres StatefulSet does *not* need to be scaled in advance; the script handles that.
 - The target namespace does not enforce Pod Security `restricted` admission. The Job needs to run as root (UID 0) for a chown step that bridges the upgrade image's UID 999 and the chart's UID 1001. If your namespace has `pod-security.kubernetes.io/enforce=restricted`, the script fails pre-flight; see [Common failures](#common-failures).
 - Every extension in use is available in the PG 18 image (checked per database during pre-flight).
 

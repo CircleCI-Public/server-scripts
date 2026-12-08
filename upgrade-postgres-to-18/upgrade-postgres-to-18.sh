@@ -292,7 +292,7 @@ kubectl get ns "$NAMESPACE" >/dev/null 2>&1 \
 
 # Server version gate. The chart stamps `helm.sh/chart: circleci-server-<ver>`
 # on its workloads.
-CHART_LABEL=$(kubectl -n "$NAMESPACE" get deploy,sts -l layer=application \
+CHART_LABEL=$(kubectl -n "$NAMESPACE" get deploy -l layer=application \
   -o jsonpath='{.items[0].metadata.labels.helm\.sh/chart}' 2>/dev/null || true)
 SERVER_VERSION=""
 if [[ "$CHART_LABEL" =~ ^circleci-server-([0-9]+)\.([0-9]+)\. ]]; then
@@ -337,28 +337,24 @@ SECRET_HAS_KEY=$(kubectl -n "$NAMESPACE" get secret "$SECRET_NAME" \
 kubectl -n "$NAMESPACE" get sts postgresql >/dev/null 2>&1 \
   || die "StatefulSet 'postgresql' not found in namespace '$NAMESPACE' (this script targets the standard CircleCI Server install)"
 
-# Application layer must already be scaled to 0 — they hold the postgres
-# connections that would block shutdown.
-APP_DEPLOY_RUNNING=$(kubectl -n "$NAMESPACE" get deploy -l layer=application \
+# Application deployments must already be scaled to 0 — they hold the
+# postgres connections that would block shutdown. (The chart's StatefulSets are
+# all layer=data; the script scales postgres itself below.)
+APP_RUNNING=$(kubectl -n "$NAMESPACE" get deploy -l layer=application \
   -o jsonpath='{range .items[?(@.spec.replicas>0)]}{.metadata.name}({.spec.replicas}) {end}' \
-  2>/dev/null)
-APP_STS_RUNNING=$(kubectl -n "$NAMESPACE" get sts -l layer=application \
-  -o jsonpath='{range .items[?(@.spec.replicas>0)]}{.metadata.name}({.spec.replicas}) {end}' \
-  2>/dev/null)
-APP_RUNNING=$(echo "$APP_DEPLOY_RUNNING $APP_STS_RUNNING" | tr -s ' ' | sed 's/^ //;s/ $//')
+  2>/dev/null | sed 's/ $//')
 if [[ -n "$APP_RUNNING" ]]; then
   if $DRY_RUN; then
-    log "  application workloads: still running ($APP_RUNNING) (would need to be 0 for a real run; dry-run continues)"
+    log "  application deployments: still running ($APP_RUNNING) (would need to be 0 for a real run; dry-run continues)"
   else
-    err "Application workloads (layer=application) are still running:"
+    err "Application deployments (layer=application) are still running:"
     err "  $APP_RUNNING"
     err "Scale them down first:"
     err "  kubectl -n $NAMESPACE scale deploy -l layer=application --replicas=0"
-    err "  kubectl -n $NAMESPACE scale sts -l layer=application --replicas=0"
     die "Application layer must be at replicas=0 before running this script"
   fi
 else
-  log "  application workloads (layer=application): all at replicas=0 (good)"
+  log "  application deployments (layer=application): all at replicas=0 (good)"
 fi
 
 # Application-layer CronJobs connect to postgres. Suspend the ones that aren't already suspended so they
