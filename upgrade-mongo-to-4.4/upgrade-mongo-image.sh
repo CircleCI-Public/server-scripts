@@ -62,7 +62,7 @@ MONGODB_PASSWORD=$(kubectl -n "$NAMESPACE" get secrets mongodb -o jsonpath="{.da
 declare -a mongo_images=(
   "4.0.27-debian-9-r118"
   "4.2.21-debian-10-r8"
-  "4.4.15-debian-10-r8"
+  "4.4.6988-630b356"
 )
 
 # function kubectl patch sts image
@@ -131,5 +131,5 @@ echo "mongodb:
   image:
     registry: $REGISTRY
     repository: server-mongodb
-    tag: 4.4.15-debian-10-r8"
+    tag: 4.4.6988-630b356"
 echo ""

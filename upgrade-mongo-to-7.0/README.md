@@ -24,7 +24,7 @@ The script upgrades MongoDB through the following intermediate images before rea
 |-------|----------------|
 | `server-mongodb:5.0.24-debian-11-r20` | 5.0 |
 | `server-mongodb:6.0.13-debian-11-r21` | 6.0 |
-| `server-mongodb:7.0.15-debian-12-r2` | 7.0 |
+| `server-mongodb:7.0.6978-ae1968b` | 7.0 |
 
 These images are hosted in the CircleCI Azure Container Registry (`cciserver.azurecr.io`). If you are using a private registry via `--registry`, you must pull each of these images from ACR and push them to your registry before running the script.
 
@@ -35,7 +35,7 @@ mongodb:
   image:
     registry: cciserver.azurecr.io
     repository: server-mongodb
-    tag: 7.0.15-debian-12-r2
+    tag: 7.0.6978-ae1968b
   livenessProbe:
     enabled: false
   readinessProbe:

@@ -59,13 +59,13 @@ major_minor_version=$(echo "$current_mongo_version" | cut -d. -f1-2)
 
 case "$major_minor_version" in
   4.4|5.*)
-    mongo_images=("5.0.24-debian-11-r20" "6.0.13-debian-11-r21" "7.0.15-debian-12-r2")
+    mongo_images=("5.0.24-debian-11-r20" "6.0.13-debian-11-r21" "7.0.6978-ae1968b")
     ;;
   6.*)
-    mongo_images=("6.0.13-debian-11-r21" "7.0.15-debian-12-r2")
+    mongo_images=("6.0.13-debian-11-r21" "7.0.6978-ae1968b")
     ;;
   7.*)
-    mongo_images=("7.0.15-debian-12-r2")
+    mongo_images=("7.0.6978-ae1968b")
     ;;
   *)
     echo "mongoDB version is $major_minor_version. Please upgrade to 4.4 before running this script."
@@ -203,7 +203,7 @@ echo "mongodb:"
 echo "  image:"
 echo "    registry: $REGISTRY"
 echo "    repository: server-mongodb"
-echo "    tag: 7.0.15-debian-12-r2"
+echo "    tag: 7.0.6978-ae1968b"
 echo "  livenessProbe:"
 echo "    enabled: false"
 echo "  readinessProbe:"
