@@ -15,5 +15,5 @@ mongodb:
   image:
     registry: cciserver.azurecr.io
     repository: server-mongodb
-    tag: 4.4.15-debian-10-r8
+    tag: 4.4.6988-630b356
 ```
